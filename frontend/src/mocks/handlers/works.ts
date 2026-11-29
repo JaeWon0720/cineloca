@@ -1,5 +1,7 @@
-// F1 API 목업: API-001 작품 목록, API-002 작품 상세, API-003 관람등급, API-004 AI 작품 소개
+// F1 API 목업: API-001 작품 목록, API-002 작품 상세, API-003 관람등급, API-004 AI 작품 소개,
+// API-026 인물 후보(필터 패널, FR-310)
 import { NOTICE_VERSION } from '../../api/notice.ts'
+import type { PersonOption } from '../../api/query.ts'
 import { WORKS_PAGE_SIZE, type WorkDetail, type WorkSummary } from '../../api/works.ts'
 import raw from '../data/f1.json'
 import { fail, ok, type Handler } from '../http.ts'
@@ -13,6 +15,25 @@ const DATA = raw as unknown as {
 }
 const norm = (s: string) => s.replace(/\s/g, '').toLowerCase()
 const notFound = () => fail(404, 'WORK_NOT_FOUND', '작품을 찾을 수 없습니다')
+
+/** 출연진으로 만든 인물 사전. id는 1001부터, 대표 작품은 가장 최근 작품(백엔드 API-026과 같은 규칙) */
+export const MOCK_PERSONS: (PersonOption & { titles: string[] })[] = (() => {
+  const byName = new Map<string, WorkDetail[]>()
+  for (const w of Object.values(DATA.workDetails)) for (const c of w.cast) byName.set(c, [...(byName.get(c) ?? []), w])
+  return [...byName].map(([name, ws], i) => {
+    const latest = [...ws].sort((a, z) => (z.release_year ?? 0) - (a.release_year ?? 0) || a.id - z.id)[0]
+    return { id: 1001 + i, name, work: latest.title, titles: ws.map((w) => w.title) }
+  })
+})()
+
+function persons(query: URLSearchParams) {
+  const q = norm(query.get('q') ?? '')
+  if (!q || q.length > 30) return fail(422, 'INVALID_REQUEST', '요청 형식이 올바르지 않습니다: q')
+  const limit = Math.min(Math.max(Number(query.get('limit')) || 10, 1), 20)
+  const exact = MOCK_PERSONS.filter((p) => norm(p.name) === q)
+  const found = exact.length ? exact : MOCK_PERSONS.filter((p) => norm(p.name).includes(q))
+  return ok({ items: found.slice(0, limit).map(({ id, name, work }) => ({ id, name, work })) })
+}
 
 function list(query: URLSearchParams) {
   const q = norm(query.get('q') ?? '')
@@ -67,6 +88,7 @@ function intro(id: string, body: unknown, headers: Record<string, string>) {
 
 export const workHandlers: Handler[] = [
   { method: 'GET', path: /^\/works$/, handle: ({ query }) => list(query) },
+  { method: 'GET', path: /^\/persons$/, handle: ({ query }) => persons(query) },
   {
     method: 'GET',
     path: /^\/works\/(\d+)$/,

@@ -5,7 +5,20 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { Link } from 'react-router'
 import { api } from '../api/client.ts'
 import type { MetaResponse } from '../api/locations.ts'
-import { EMPTY_FILTERS, QUERY_MAX, type ChipKey, type Filters, type QueryResponse, type SearchResponse } from '../api/query.ts'
+import {
+  DEFAULT_WALK_MIN,
+  EMPTY_FILTERS,
+  MAX_REFS,
+  QUERY_MAX,
+  WALK_MINUTES,
+  type ChipKey,
+  type Filters,
+  type PersonList,
+  type QueryResponse,
+  type Ref,
+  type SearchResponse,
+} from '../api/query.ts'
+import type { WorkListResponse } from '../api/works.ts'
 import MapView from '../components/MapView.tsx'
 import { AiBadge } from '../components/ai.tsx'
 import { queryErrorMessage } from '../lib/ai.ts'
@@ -254,7 +267,25 @@ export default function AskPage() {
   )
 }
 
-// ---------- FR-310 필터 패널: AI 없이 장르·구·군·개봉연도로 찾는다
+// ---------- FR-310 필터 패널: AI 없이 작품·인물·장르·구·군·개봉연도·기준 역과 도보 시간으로 찾는다
+type Candidate = { ref: Ref; sub: string | null }
+
+/** 작품 후보: API-001 작품 목록을 이름으로 찾는다 */
+async function findWorks(q: string): Promise<Candidate[]> {
+  const r = await api.get<WorkListResponse>(`/works?${new URLSearchParams({ q, size: String(MAX_REFS) })}`)
+  return r.items.map((w) => ({ ref: { id: String(w.id), name: w.title }, sub: w.release_year ? String(w.release_year) : null }))
+}
+
+/** 인물 후보: API-026. 동명이인은 대표 작품으로 구분한다 */
+async function findPersons(q: string): Promise<Candidate[]> {
+  const r = await api.get<PersonList>(`/persons?${new URLSearchParams({ q, limit: String(MAX_REFS) })}`)
+  return r.items.map((p) => ({ ref: { id: String(p.id), name: p.name }, sub: p.work }))
+}
+
+const travelValue = (t: Filters['travel']) => (t ? `${t.mode}:${t.max_min ?? ''}` : '')
+const travelLabel = (t: NonNullable<Filters['travel']>) => `${t.mode === 'walk' ? '도보' : '도시철도'}${t.max_min ? ` ${t.max_min}분` : ''}`
+const anchorLabel = (a: NonNullable<Filters['anchor']>) => a.ref?.name ?? (a.type === 'current' ? '내 위치' : '아무 역')
+
 function FilterPanel({ initial, onSearch, busy }: { initial: Filters; onSearch: (f: Filters) => void; busy: boolean }) {
   const [meta, setMeta] = useState<MetaResponse | null>(null)
   const [f, setF] = useState<Filters>(initial) // 미리 채울 값이 바뀌면 key로 새로 만든다
@@ -264,6 +295,27 @@ function FilterPanel({ initial, onSearch, busy }: { initial: Filters; onSearch: 
   const toggle = (k: 'genres' | 'districts', v: string) =>
     setF((x) => ({ ...x, [k]: x[k].includes(v) ? x[k].filter((y) => y !== v) : [...x[k], v] }))
   const years = meta?.year_range ? Array.from({ length: meta.year_range.max - meta.year_range.min + 1 }, (_, i) => meta.year_range!.max - i) : []
+
+  // 기준 역: 역 목록은 노선별로 묶는다. AI가 고른 역이 목록에 없으면 그 값도 선택지로 둔다
+  const stations = meta?.stations ?? []
+  const lines = [...new Set(stations.map((s) => s.line))].sort((a, z) => a.localeCompare(z, 'ko', { numeric: true }))
+  const stationRef = f.anchor?.type === 'station' ? f.anchor.ref : null
+  const otherAnchor = f.anchor && !stationRef ? f.anchor : null // 장소·내 위치·아무 역(AI가 채운 값)
+  function setStation(id: string) {
+    const s = stations.find((x) => x.id === id)
+    if (!s) return setF((x) => ({ ...x, anchor: null, travel: null }))
+    setF((x) => ({
+      ...x,
+      anchor: { type: 'station', ref: { id: s.id, name: s.name } },
+      travel: x.travel ?? { mode: 'walk', max_min: DEFAULT_WALK_MIN },
+    }))
+  }
+  const walkOptions = WALK_MINUTES.map((m) => ({ value: `walk:${m}`, label: `도보 ${m}분` }))
+  if (f.travel && !walkOptions.some((o) => o.value === travelValue(f.travel))) walkOptions.push({ value: travelValue(f.travel), label: travelLabel(f.travel) })
+  function setTravel(v: string) {
+    const [mode, min] = v.split(':')
+    setF((x) => ({ ...x, travel: v ? { mode: mode as 'walk' | 'subway', max_min: min ? Number(min) : null } : null }))
+  }
 
   return (
     <form
@@ -275,14 +327,8 @@ function FilterPanel({ initial, onSearch, busy }: { initial: Filters; onSearch: 
       }}
     >
       <h2 className="sub">필터로 찾기</h2>
-      {f.works.length > 0 && (
-        <p className="small">
-          작품: {f.works.map((w) => w.name).join(', ')}{' '}
-          <button type="button" className="link" onClick={() => setF((x) => ({ ...x, works: [] }))}>
-            빼기
-          </button>
-        </p>
-      )}
+      <RefPicker label="작품" placeholder="작품명을 입력하세요" value={f.works} onChange={(works) => setF((x) => ({ ...x, works }))} find={findWorks} />
+      <RefPicker label="인물" placeholder="배우·감독 이름을 입력하세요" value={f.persons} onChange={(persons) => setF((x) => ({ ...x, persons }))} find={findPersons} />
       <fieldset>
         <legend>장르</legend>
         <div className="row wrap gap">
@@ -321,10 +367,134 @@ function FilterPanel({ initial, onSearch, busy }: { initial: Filters; onSearch: 
           ))}
         </select>
       </fieldset>
+      <fieldset>
+        <legend>기준 역과 도보 시간</legend>
+        {otherAnchor && (
+          <p className="small">
+            기준: {anchorLabel(otherAnchor)}{' '}
+            <button type="button" className="link" onClick={() => setF((x) => ({ ...x, anchor: null, travel: null }))}>
+              빼기
+            </button>
+          </p>
+        )}
+        <div className="row wrap gap">
+          <select aria-label="기준 역" value={stationRef?.id ?? ''} onChange={(e) => setStation(e.target.value)}>
+            <option value="">{otherAnchor ? '역으로 바꾸기' : '선택 안 함'}</option>
+            {stationRef && !stations.some((s) => s.id === stationRef.id) && <option value={stationRef.id}>{stationRef.name}</option>}
+            {lines.map((line) => (
+              <optgroup key={line} label={line}>
+                {stations
+                  .filter((s) => s.line === line)
+                  .map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name}
+                    </option>
+                  ))}
+              </optgroup>
+            ))}
+          </select>
+          <select aria-label="도보 시간" value={travelValue(f.travel)} disabled={!f.anchor} onChange={(e) => setTravel(e.target.value)}>
+            {!f.travel && <option value="">정하지 않음</option>}
+            {walkOptions.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+        </div>
+      </fieldset>
       <p className="small muted">장르 정보가 있는 작품의 촬영지만 장르로 걸러져요.</p>
       <button className="btn primary" disabled={busy || (!!f.year_from && !!f.year_to && f.year_from > f.year_to)}>
         이 조건으로 찾기
       </button>
     </form>
+  )
+}
+
+/** 이름을 입력하면 후보를 보여 주고, 고른 값은 칩으로 두고 ×로 뺀다(작품·인물 각각 10개까지) */
+function RefPicker({ label, placeholder, value, onChange, find }: { label: string; placeholder: string; value: Ref[]; onChange: (v: Ref[]) => void; find: (q: string) => Promise<Candidate[]> }) {
+  const [q, setQ] = useState('')
+  const [found, setFound] = useState<{ q: string; items: Candidate[] } | null>(null)
+  const [failed, setFailed] = useState(false)
+  const full = value.length >= MAX_REFS
+  const term = q.trim()
+  useEffect(() => {
+    if (!term) return
+    let alive = true
+    const t = setTimeout(() => {
+      find(term)
+        .then((items) => {
+          if (!alive) return
+          setFound({ q: term, items })
+          setFailed(false)
+        })
+        .catch(() => alive && setFailed(true))
+    }, 250)
+    return () => {
+      alive = false
+      clearTimeout(t)
+    }
+  }, [term, find])
+  const options = found && found.q === term ? found.items.filter((c) => !value.some((v) => v.id === c.ref.id)) : []
+  const pick = (ref: Ref) => {
+    onChange([...value, ref])
+    setQ('')
+    setFound(null)
+  }
+
+  return (
+    <fieldset>
+      <legend>{label}</legend>
+      {value.length > 0 && (
+        <ul className="chips" aria-label={`고른 ${label}`}>
+          {value.map((r) => (
+            <li key={r.id}>
+              <span>{r.name}</span>
+              <button type="button" aria-label={`${label} ${r.name} 빼기`} onClick={() => onChange(value.filter((x) => x.id !== r.id))}>
+                ×
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <input
+        type="search"
+        className="pick-input"
+        aria-label={`${label} 찾기`}
+        placeholder={full ? `${label}은 ${MAX_REFS}개까지 고를 수 있어요` : placeholder}
+        value={q}
+        disabled={full}
+        onChange={(e) => {
+          setQ(e.target.value)
+          setFailed(false)
+        }}
+        onKeyDown={(e) => {
+          // 입력 중 Enter로 검색이 나가지 않게, 첫 후보를 고른다
+          if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+            e.preventDefault()
+            if (options[0]) pick(options[0].ref)
+          }
+        }}
+      />
+      {term && failed && <p className="small error">{label} 후보를 불러오지 못했어요. 잠시 뒤 다시 입력해 주세요.</p>}
+      {term && !failed && found?.q === term && options.length === 0 && <p className="small muted">맞는 {label}이 없어요.</p>}
+      {term && options.length > 0 && (
+        <ul className="pick-list" aria-label={`${label} 후보`}>
+          {options.map((c) => (
+            <li key={c.ref.id}>
+              <button type="button" onClick={() => pick(c.ref)}>
+                {c.ref.name}
+                {c.sub && (
+                  <>
+                    {' '}
+                    <span className="muted">· {c.sub}</span>
+                  </>
+                )}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </fieldset>
   )
 }
