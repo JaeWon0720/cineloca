@@ -43,6 +43,13 @@ async function collect(): Promise<Dumped[]> {
   await add({ name: 'API-013 질의', method: 'POST', path: '/query', body: { text: '해운대에서 찍은 영화' } })
   await add({ name: 'API-013 질의(범위 밖)', method: 'POST', path: '/query', body: { text: '오늘 날씨 어때' } })
   await add({ name: 'API-014 필터 검색', method: 'POST', path: '/search', body: { conditions: { districts: ['해운대구'] } } })
+  await add({
+    name: 'API-014 필터 검색(작품·인물·기준 역)',
+    method: 'POST',
+    path: '/search',
+    body: { conditions: { works: [{ id: '6', name: '1987' }], persons: [], anchor: { type: 'station', ref: { id: '113', name: '부산역' } }, travel: { mode: 'walk', max_min: 20 } } },
+  })
+  await add({ name: 'API-026 인물 후보', method: 'GET', path: '/persons?q=%ED%95%98%EC%A0%95%EC%9A%B0' })
   const loc = (await call({ name: '', method: 'GET', path: `/locations/${stops[0]}` })).data as { lat: number; lon: number }
   const st = await add({ name: 'API-016 방문 인증', method: 'POST', path: '/stamps', body: { location_id: stops[0], lat: loc.lat, lon: loc.lon, accuracy_m: 10 } })
   const token = (st.data as { token: string | null }).token
@@ -56,7 +63,7 @@ describe('계약 대조용 목업 응답 모으기 (#115)', () => {
     const out = await collect()
     const bad = out.filter((d) => d.status >= 400).map((d) => `${d.name} ${d.status}`)
     expect(bad).toEqual([])
-    expect(out.length).toBeGreaterThanOrEqual(18)
+    expect(out.length).toBeGreaterThanOrEqual(20)
     // 프론트 tsconfig에는 Node 타입이 없어 process·fs를 느슨하게 꺼낸다(테스트는 Node에서 돈다)
     const file = (globalThis as unknown as { process?: { env: Record<string, string | undefined> } }).process?.env.CONTRACT_OUT
     if (file) {

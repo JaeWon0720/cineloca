@@ -6,6 +6,7 @@ import type { LocationDetail, MetaResponse } from '../../api/locations.ts'
 import { EMPTY_FILTERS, QUERY_MAX, type ChipKey, type Filters, type Hit } from '../../api/query.ts'
 import raw from '../data/f2.json'
 import { fail, ok, type Handler } from '../http.ts'
+import { MOCK_PERSONS } from './works.ts'
 
 const DATA = raw as unknown as { meta: MetaResponse; locations: LocationDetail[]; locationGenres: Record<string, string[]> }
 
@@ -30,6 +31,25 @@ function session(id: string | undefined): [string, Session] {
 const ALL_WORKS = new Map<string, { id: string; name: string }>()
 for (const l of DATA.locations) for (const w of l.works) ALL_WORKS.set(w.title, { id: String(w.id), name: w.title })
 
+// 도보 규칙은 백엔드 template_searcher.py와 같다: 시속 4km, 직선거리 × 1.3
+const WALK_M_PER_MIN = 4000 / 60
+const DETOUR = 1.3
+function distanceM(a: { lat: number; lon: number }, b: { lat: number; lon: number }) {
+  const rad = Math.PI / 180
+  const x = (b.lon - a.lon) * rad * Math.cos(((a.lat + b.lat) / 2) * rad)
+  const y = (b.lat - a.lat) * rad
+  return Math.sqrt(x * x + y * y) * 6371000
+}
+
+/** 기준 역·도보 시간 조건(T2). 역을 정하지 않으면('아무 역') 가장 가까운 역까지 걷는 시간으로 본다 */
+function nearAnchor(f: Filters, l: LocationDetail): boolean {
+  if (f.anchor?.type !== 'station') return true // 장소·내 위치 기준은 목업에서 걸지 않는다
+  const minutes = f.travel?.mode === 'walk' && f.travel.max_min ? f.travel.max_min : 15
+  const st = f.anchor.ref && DATA.meta.stations.find((s) => s.id === f.anchor!.ref!.id)
+  if (!st) return !!l.nearest_station && l.nearest_station.walk_min <= minutes
+  return distanceM(st, { lat: l.lat!, lon: l.lon! }) <= (minutes * WALK_M_PER_MIN) / DETOUR
+}
+
 function chips(f: Filters) {
   const out: { key: ChipKey; label: string }[] = []
   out.push(...f.works.map((r) => ({ key: 'works' as const, label: `작품: ${r.name}` })))
@@ -47,6 +67,12 @@ function match(f: Filters): Hit[] {
     .filter((l) => l.located && l.lat != null && l.lon != null)
     .filter((l) => !f.districts.length || f.districts.includes(l.gu ?? ''))
     .filter((l) => !f.works.length || l.works.some((w) => f.works.some((r) => r.name === w.title)))
+    .filter((l) => {
+      if (!f.persons.length) return true
+      const titles = MOCK_PERSONS.filter((p) => f.persons.some((r) => r.id === String(p.id))).flatMap((p) => p.titles)
+      return l.works.some((w) => titles.includes(w.title))
+    })
+    .filter((l) => nearAnchor(f, l))
     .filter((l) => !f.genres.length || DATA.locationGenres[String(l.id)]?.some((g) => f.genres.includes(g)))
     .filter((l) => {
       const ys = l.works.map((w) => w.release_year ?? 0)
@@ -127,6 +153,12 @@ function parse(text: string): { f: Filters; unknown: string[] } {
   }
   for (const [title, ref] of ALL_WORKS) if (text.includes(title)) f.works.push(ref)
   for (const g of DATA.meta.genres) if (g.split('·').some((p) => text.includes(p))) f.genres.push(g)
+  const persons = MOCK_PERSONS.filter((p) => text.includes(p.name)).map((p) => ({ id: String(p.id), name: p.name }))
+  if (persons.length) f.persons = persons
+  const st = DATA.meta.stations.find((s) => text.includes(s.name.endsWith('역') ? s.name : `${s.name}역`))
+  if (st) f.anchor = { type: 'station', ref: { id: st.id, name: st.name } }
+  const walk = text.match(/걸어서 (\d+)분/)
+  if (walk) f.travel = { mode: 'walk', max_min: Number(walk[1]) }
   const y = text.match(/(19|20)\d{2}/)
   if (y && /이후|부터/.test(text)) f.year_from = Number(y[0])
   else if (y && /이전|까지/.test(text)) f.year_to = Number(y[0])

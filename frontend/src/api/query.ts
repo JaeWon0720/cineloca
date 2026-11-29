@@ -33,6 +33,16 @@ export const EMPTY_FILTERS: Filters = {
   result_type: 'location',
 }
 
+/** 필터 패널 작품·인물은 각각 10개까지(백엔드 FiltersModel max_length) */
+export const MAX_REFS = 10
+/** 필터 패널 기준 역 도보 시간 선택지(분)와 기본값(FR-310) */
+export const WALK_MINUTES = [5, 10, 15, 20] as const
+export const DEFAULT_WALK_MIN = 10
+
+/** API-026 인물 후보. 동명이인은 대표 작품(work)으로 구분한다 */
+export type PersonOption = { id: number; name: string; work: string | null }
+export type PersonList = { items: PersonOption[] }
+
 export type Hit = {
   location_id: number
   name: string
