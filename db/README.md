@@ -40,6 +40,10 @@ PostgreSQL 16 + pgvector. 스키마는 SDD 3.5 ERD-01을 따른다.
   관람 주의가 붙은 곳은 상세에 '외부에서만 관람' 안내가 나오고 방문 인증에서 빠진다.
   `seed-2026-11-25b`까지를 넣은 DB는 새로 넣지 않고 `docker compose exec api python -m app.batch --tags-only` 한 번이면 같은 결과다
   (외부 API를 부르지 않음, 빈 곳에만 붙여 여러 번 돌려도 같고 관리자가 정한 값은 그대로 둔다). 다음 동기화부터는 반영할 때 자동으로 붙는다.
+- 장소 사진(FR-207, BR-03): `seed-2026-11-29`부터 43곳에 들어 있다(TourAPI 공공누리 제1유형 이미지의 주소만, 출처 DATA-10, #161).
+  사진 출처 행은 `db/init/06_photos.sql`이 DB를 새로 만들 때 넣으므로, main을 받은 뒤 볼륨을 새로 만들어(`docker compose down -v`) 시드를 넣는다.
+  `seed-2026-11-27`까지를 넣은 DB는 `docker compose exec api python -m app.batch --photos-only` 한 번이면 같은 결과다(`DATA_GO_KR_SERVICE_KEY` 필요, TourAPI 목록 조회).
+  사진이 없는 촬영지는 '사진 준비 중'으로 보인다.
 
 ## 저장하지 않는 데이터 (NFR-003, NFR-007)
 
